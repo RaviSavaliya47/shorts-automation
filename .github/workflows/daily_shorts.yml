@@ -1,0 +1,82 @@
+name: Daily Premanand Maharaj YouTube Shorts
+
+on:
+  schedule:
+    # Twice daily in IST (UTC+05:30):
+    # 07:00 AM IST = 01:30 UTC
+    # 07:00 PM IST = 13:30 UTC
+    - cron: "30 1 * * *"
+    - cron: "30 13 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Generate video without uploading to YouTube (true/false)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+permissions:
+  contents: write
+
+jobs:
+  create-and-upload-short:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install system dependencies (FFmpeg, Pango, Hindi & Gujarati fonts)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg \
+            pango1.0-tools \
+            fonts-noto-core \
+            fonts-noto-extra
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Shorts generation and upload pipeline
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          YOUTUBE_PRIVACY_STATUS: ${{ vars.YOUTUBE_PRIVACY_STATUS || 'public' }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+        run: python -m src.main
+
+      - name: Upload generated Short as workflow artifact (for inspection)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-short-${{ github.run_number }}
+          path: output/
+          retention-days: 7
+
+      - name: Save updated quote history to prevent duplicates
+        if: success() && inputs.dry_run != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/history.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: record generated Short history [skip ci]"
+            git pull --rebase
+            git push
+          fi
