@@ -1,13 +1,12 @@
-"""Fetch or generate vertical 1080x1920 devotional background images."""
+"""Select or fetch vertical 1080x1920 Krishna & Vrindavan devotional backgrounds."""
 
 from __future__ import annotations
 
-import math
 import random
 from pathlib import Path
 
 import requests
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
+from PIL import Image, ImageDraw, ImageEnhance
 
 from src.config import BACKGROUNDS_DIR, Settings
 
@@ -15,7 +14,7 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 
 
 def _prepare_portrait_image(source_path: Path, dest_path: Path, width: int, height: int) -> Path:
-    """Center-crop and darken an image slightly for crisp devotional text contrast."""
+    """Center-crop to 9:16 portrait while keeping devotional artwork vibrant."""
     with Image.open(source_path) as img:
         rgb = img.convert("RGB")
         src_w, src_h = rgb.size
@@ -32,14 +31,14 @@ def _prepare_portrait_image(source_path: Path, dest_path: Path, width: int, heig
             rgb = rgb.crop((0, top, src_w, top + new_h))
 
         rgb = rgb.resize((width, height), Image.Resampling.LANCZOS)
-        rgb = ImageEnhance.Brightness(rgb).enhance(0.68)
-        rgb = ImageEnhance.Color(rgb).enhance(1.12)
-        rgb.save(dest_path, format="JPEG", quality=92)
+        rgb = ImageEnhance.Brightness(rgb).enhance(0.88)
+        rgb = ImageEnhance.Color(rgb).enhance(1.08)
+        rgb.save(dest_path, format="JPEG", quality=93)
     return dest_path
 
 
 def _fetch_pexels(query: str, api_key: str, raw_path: Path) -> bool:
-    """Download a random vertical photo from Pexels."""
+    """Download a vertical devotional photo from Pexels."""
     try:
         resp = requests.get(
             "https://api.pexels.com/v1/search",
@@ -63,7 +62,7 @@ def _fetch_pexels(query: str, api_key: str, raw_path: Path) -> bool:
 
 
 def _fetch_pixabay(query: str, api_key: str, raw_path: Path) -> bool:
-    """Download a random vertical photo from Pixabay."""
+    """Download a vertical devotional photo from Pixabay."""
     try:
         resp = requests.get(
             "https://pixabay.com/api/",
@@ -94,68 +93,59 @@ def _fetch_pixabay(query: str, api_key: str, raw_path: Path) -> bool:
         return False
 
 
-def _generate_devotional_gradient(dest_path: Path, width: int, height: int) -> Path:
-    """Create a serene warm saffron-indigo mandala gradient if no stock image is available."""
-    palettes = [
-        ((24, 14, 46), (118, 48, 22), (242, 169, 59)),
-        ((15, 28, 52), (82, 34, 62), (235, 160, 72)),
-        ((32, 18, 12), (120, 58, 18), (245, 186, 82)),
-    ]
-    top_c, mid_c, glow_c = random.choice(palettes)
-
-    img = Image.new("RGB", (width, height), top_c)
+def _generate_fallback_gradient(dest_path: Path, width: int, height: int) -> Path:
+    """Generate a fallback saffron-indigo devotional gradient if no images exist."""
+    img = Image.new("RGB", (width, height), (24, 14, 46))
     draw = ImageDraw.Draw(img)
-
     for y in range(height):
         t = y / max(1, height - 1)
-        r = int(top_c[0] * (1 - t) + mid_c[0] * t)
-        g = int(top_c[1] * (1 - t) + mid_c[1] * t)
-        b = int(top_c[2] * (1 - t) + mid_c[2] * t)
+        r = int(24 * (1 - t) + 118 * t)
+        g = int(14 * (1 - t) + 48 * t)
+        b = int(46 * (1 - t) + 22 * t)
         draw.line([(0, y), (width, y)], fill=(r, g, b))
-
-    glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    gdraw = ImageDraw.Draw(glow)
-    cx, cy = width // 2, int(height * 0.34)
-    for radius, alpha in [(520, 22), (380, 32), (250, 48), (140, 68)]:
-        gdraw.ellipse(
-            [cx - radius, cy - radius, cx + radius, cy + radius],
-            fill=(glow_c[0], glow_c[1], glow_c[2], alpha),
-        )
-
-    # Subtle sacred geometry petals around the central glow
-    for angle_deg in range(0, 360, 30):
-        rad = math.radians(angle_deg)
-        px = cx + int(math.cos(rad) * 290)
-        py = cy + int(math.sin(rad) * 290)
-        gdraw.ellipse([px - 55, py - 55, px + 55, py + 55], outline=(255, 220, 145, 35), width=2)
-
-    glow = glow.filter(ImageFilter.GaussianBlur(radius=18))
-    combined = Image.alpha_composite(img.convert("RGBA"), glow).convert("RGB")
-    combined.save(dest_path, format="JPEG", quality=92)
+    img.save(dest_path, format="JPEG", quality=92)
     return dest_path
 
 
-def acquire_background_image(settings: Settings, query: str, work_dir: Path) -> Path:
-    """Get a portrait devotional background image from APIs, local assets, or procedural art."""
+def acquire_background_image(
+    settings: Settings,
+    query: str,
+    work_dir: Path,
+    last_background: str | None = None,
+) -> tuple[Path, str]:
+    """Select copyright-free Krishna/Vrindavan art first, or stock APIs if requested."""
     raw_path = work_dir / "bg_raw.jpg"
     final_path = work_dir / "bg_portrait.jpg"
 
+    local_images = sorted(
+        p for p in BACKGROUNDS_DIR.iterdir()
+        if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+    )
+
+    if settings.prefer_stock_api:
+        if settings.pexels_api_key and _fetch_pexels(query, settings.pexels_api_key, raw_path):
+            print("[media] Using Pexels vertical background.")
+            return _prepare_portrait_image(raw_path, final_path, settings.video_width, settings.video_height), "pexels"
+        if settings.pixabay_api_key and _fetch_pixabay(query, settings.pixabay_api_key, raw_path):
+            print("[media] Using Pixabay vertical background.")
+            return _prepare_portrait_image(raw_path, final_path, settings.video_width, settings.video_height), "pixabay"
+
+    if local_images:
+        candidates = [p for p in local_images if p.name != last_background] or local_images
+        chosen = random.choice(candidates)
+        print(f"[media] Using local devotional background: {chosen.name}")
+        return (
+            _prepare_portrait_image(chosen, final_path, settings.video_width, settings.video_height),
+            chosen.name,
+        )
+
     if settings.pexels_api_key and _fetch_pexels(query, settings.pexels_api_key, raw_path):
         print("[media] Using Pexels vertical background.")
-        return _prepare_portrait_image(raw_path, final_path, settings.video_width, settings.video_height)
+        return _prepare_portrait_image(raw_path, final_path, settings.video_width, settings.video_height), "pexels"
 
     if settings.pixabay_api_key and _fetch_pixabay(query, settings.pixabay_api_key, raw_path):
         print("[media] Using Pixabay vertical background.")
-        return _prepare_portrait_image(raw_path, final_path, settings.video_width, settings.video_height)
+        return _prepare_portrait_image(raw_path, final_path, settings.video_width, settings.video_height), "pixabay"
 
-    local_images = [
-        p for p in BACKGROUNDS_DIR.iterdir()
-        if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
-    ]
-    if local_images:
-        chosen = random.choice(local_images)
-        print(f"[media] Using local background: {chosen.name}")
-        return _prepare_portrait_image(chosen, final_path, settings.video_width, settings.video_height)
-
-    print("[media] Generating devotional gradient background.")
-    return _generate_devotional_gradient(final_path, settings.video_width, settings.video_height)
+    print("[media] Using fallback devotional gradient.")
+    return _generate_fallback_gradient(final_path, settings.video_width, settings.video_height), "gradient"

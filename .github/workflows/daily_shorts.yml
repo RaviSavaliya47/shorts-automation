@@ -17,6 +17,15 @@ on:
         options:
           - "false"
           - "true"
+      video_language:
+        description: "On-screen language (auto alternates Hindi & English daily)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - "auto"
+          - "hindi"
+          - "english"
 
 permissions:
   contents: write
@@ -58,6 +67,7 @@ jobs:
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
           YOUTUBE_PRIVACY_STATUS: ${{ vars.YOUTUBE_PRIVACY_STATUS || 'public' }}
+          VIDEO_LANGUAGE: ${{ inputs.video_language || 'auto' }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
         run: python -m src.main
 

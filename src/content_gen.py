@@ -1,4 +1,4 @@
-"""Generate trilingual (Hindi, Gujarati, English) devotional Shorts content."""
+"""Generate single-language (Hindi OR English) devotional Shorts content and SEO metadata."""
 
 from __future__ import annotations
 
@@ -17,12 +17,12 @@ from src.research import ResearchResult
 
 @dataclass
 class ShortContent:
-    """All text and metadata needed to render and upload a YouTube Short."""
+    """All text and metadata needed to render and upload a single-language YouTube Short."""
 
+    language: str  # "hindi" or "english"
     topic: str
-    hindi_quote: str
-    gujarati_quote: str
-    english_quote: str
+    quote_text: str
+    message_text: str
     title: str
     description: str
     hashtags: list[str]
@@ -31,25 +31,25 @@ class ShortContent:
 
 PROMPT_TEMPLATE = """You are a devotional content writer creating a 15-20 second YouTube Short inspired by Shri Hit Premanand Govind Sharan Ji Maharaj (Vrindavan).
 
+Target On-Screen Language: {language_upper} ONLY
 Topic: {topic}
-Trending YouTube keywords to subtly align title/tags with: {keywords}
+Trending YouTube keywords for SEO alignment: {keywords}
 Suggested hashtags: {hashtags}
 
 Return ONLY valid JSON with these exact keys:
 {{
   "topic": "{topic}",
-  "hindi_quote": "2 short impactful lines in Hindi Devanagari (max 110 characters total, use \\n between lines). Authentic, humble, peaceful bhakti tone.",
-  "gujarati_quote": "Accurate, natural translation of the same message in Gujarati script (2 short lines, max 115 characters total, use \\n between lines).",
-  "english_quote": "Crisp, heartfelt English translation (1-2 short lines, max 115 characters total).",
-  "title": "Engaging YouTube Shorts title mixing Hindi/Gujarati/English appeal with 1 emoji and #shorts at the end (max 92 characters).",
-  "description": "Short devotional description with Hindi, Gujarati, and English lines plus relevant hashtags.",
+  "quote_text": "A 2-line devotional quote in {language_upper} ONLY (max 95 characters total, use \\n for a clean line break). Do NOT mix Hindi and English inside quote_text.",
+  "message_text": "A short 1-line spiritual takeaway/message in {language_upper} ONLY (max 75 characters). Do NOT mix languages.",
+  "title": "Engaging YouTube Shorts title with 1 emoji and #shorts at the end (max 92 characters). Include Premanand Maharaj / Krishna appeal.",
+  "description": "Short devotional description including Hindi, Gujarati, and English lines plus relevant hashtags for wider reach.",
   "hashtags": ["#PremanandMaharaj", "#RadhaNaam", "... (8 to 10 hashtags covering Hindi, Gujarati, English bhakti tags)"],
-  "image_query": "3-5 English keywords for a peaceful vertical devotional stock photo (e.g. 'indian temple diya lamp sunrise', 'lotus flower river morning glow')"
+  "image_query": "3-5 English keywords for a peaceful vertical Krishna/Vrindavan devotional image"
 }}
 
-Rules:
-- Keep quotes concise so all three languages fit comfortably on a 1080x1920 Shorts card and are readable in 18 seconds.
-- Do not fabricate specific historical dates or controversial claims. Focus on universal Premanand Maharaj teachings: Radha Naam, surrender, humility, calmness, purity, love for God.
+Strict Rules:
+- quote_text and message_text MUST be strictly in {language_upper} only (if HINDI, write only Devanagari Hindi; if ENGLISH, write only English).
+- Keep quote_text and message_text concise so they display with generous margins on a 1080x1920 vertical Shorts card.
 - Return raw JSON only (no markdown fences).
 """
 
@@ -81,35 +81,45 @@ def _normalize_hashtags(tags: list[str], fallback_tags: list[str]) -> list[str]:
     return cleaned[:12]
 
 
-def _load_fallback(used_hashes: list[str]) -> ShortContent:
-    """Pick an unused curated quote from local fallback storage."""
+def _load_fallback(language: str, used_hashes: list[str]) -> ShortContent:
+    """Pick an unused curated single-language quote from local fallback storage."""
     items = json.loads(FALLBACK_QUOTES_FILE.read_text(encoding="utf-8"))
-    unused = [item for item in items if quote_hash(item["hindi_quote"]) not in used_hashes]
+    quote_key = "hindi_quote" if language == "hindi" else "english_quote"
+    msg_key = "hindi_message" if language == "hindi" else "english_message"
+
+    unused = [item for item in items if quote_hash(item[quote_key]) not in used_hashes]
     chosen = random.choice(unused or items)
+
+    title = chosen["title"]
+    if language == "english":
+        title = f"{chosen['topic']} 🙏 | Premanand Maharaj Quote #shorts"
+
     return ShortContent(
+        language=language,
         topic=chosen["topic"],
-        hindi_quote=chosen["hindi_quote"],
-        gujarati_quote=chosen["gujarati_quote"],
-        english_quote=chosen["english_quote"],
-        title=chosen["title"][:95],
+        quote_text=chosen[quote_key],
+        message_text=chosen[msg_key],
+        title=title[:95],
         description=chosen["description"],
         hashtags=chosen["hashtags"],
-        image_query=chosen.get("image_query", "spiritual sunrise temple peaceful"),
+        image_query=chosen.get("image_query", "krishna flute vrindavan devotional"),
     )
 
 
 def generate_short_content(
     settings: Settings,
     research: ResearchResult,
+    language: str,
     used_hashes: list[str],
 ) -> ShortContent:
-    """Generate trilingual quote & SEO metadata via Gemini, falling back safely."""
+    """Generate single-language quote & spiritual message via Gemini, falling back safely."""
     if not settings.gemini_api_key:
-        print("[content_gen] GEMINI_API_KEY not set; using curated fallback quote.")
-        return _load_fallback(used_hashes)
+        print(f"[content_gen] GEMINI_API_KEY not set; using curated {language} fallback quote.")
+        return _load_fallback(language, used_hashes)
 
     client = genai.Client(api_key=settings.gemini_api_key)
     prompt = PROMPT_TEMPLATE.format(
+        language_upper=language.upper(),
         topic=research.topic,
         keywords=", ".join(research.trending_keywords) or "Premanand Maharaj status",
         hashtags=" ".join(research.suggested_hashtags),
@@ -126,12 +136,11 @@ def generate_short_content(
                 ),
             )
             data = _extract_json(response.text or "")
-            hindi_q = str(data["hindi_quote"]).strip()
-            guj_q = str(data["gujarati_quote"]).strip()
-            eng_q = str(data["english_quote"]).strip()
-            if not (hindi_q and guj_q and eng_q):
-                raise ValueError("Missing one of the required language quotes.")
-            if quote_hash(hindi_q) in used_hashes and attempt == 0:
+            quote_text = str(data["quote_text"]).strip()
+            message_text = str(data["message_text"]).strip()
+            if not (quote_text and message_text):
+                raise ValueError("Missing quote_text or message_text.")
+            if quote_hash(quote_text) in used_hashes and attempt == 0:
                 prompt += "\nGenerate a completely different quote wording from previous runs."
                 continue
 
@@ -148,17 +157,17 @@ def generate_short_content(
                 description = f"{description}\n\n{tag_line}"
 
             return ShortContent(
+                language=language,
                 topic=str(data.get("topic", research.topic)).strip(),
-                hindi_quote=hindi_q,
-                gujarati_quote=guj_q,
-                english_quote=eng_q,
+                quote_text=quote_text,
+                message_text=message_text,
                 title=title,
                 description=description,
                 hashtags=hashtags,
-                image_query=str(data.get("image_query", "peaceful sunrise temple")).strip(),
+                image_query=str(data.get("image_query", "krishna flute vrindavan")).strip(),
             )
         except Exception as exc:
             print(f"[content_gen] Gemini attempt {attempt + 1} failed: {exc}")
 
-    print("[content_gen] Falling back to curated quote bank.")
-    return _load_fallback(used_hashes)
+    print(f"[content_gen] Falling back to curated {language} quote bank.")
+    return _load_fallback(language, used_hashes)

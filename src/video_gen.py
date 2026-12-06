@@ -1,4 +1,4 @@
-"""Render 1080x1920 Hindi/Gujarati/English devotional YouTube Shorts with Pango + FFmpeg."""
+"""Render 1080x1920 single-language (Hindi OR English) devotional Shorts with strict margins."""
 
 from __future__ import annotations
 
@@ -12,37 +12,36 @@ from PIL import Image, ImageDraw
 from src.config import Settings
 from src.content_gen import ShortContent
 
+CARD_LEFT = 72
+CARD_RIGHT = 1008
+CARD_TOP = 190
+CARD_BOTTOM = 1100
+INNER_PADDING_X = 68
+MAX_TEXT_WIDTH = (CARD_RIGHT - CARD_LEFT) - (2 * INNER_PADDING_X)  # 800 px strictly inside card
+
 
 def _create_card_overlay(width: int, height: int, out_path: Path) -> Path:
-    """Create a translucent dark devotional glass card with golden border."""
+    """Create a sleek translucent devotional card in the upper-middle so lower art stays visible."""
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
 
-    # Subtle top & bottom gradient scrim
-    for y in range(280):
-        alpha = int(130 * (1 - y / 280))
-        draw.line([(0, y), (width, y)], fill=(10, 6, 20, alpha))
-    for y in range(height - 260, height):
-        alpha = int(150 * ((y - (height - 260)) / 260))
+    # Soft top scrim for clean framing
+    for y in range(210):
+        alpha = int(115 * (1 - y / 210))
         draw.line([(0, y), (width, y)], fill=(10, 6, 20, alpha))
 
-    # Central devotional card
-    margin_x = 68
-    card_top = 240
-    card_bottom = 1660
-    card_box = [margin_x, card_top, width - margin_x, card_bottom]
+    card_box = [CARD_LEFT, CARD_TOP, CARD_RIGHT, CARD_BOTTOM]
+    draw.rounded_rectangle(card_box, radius=40, fill=(12, 8, 22, 184))
+    draw.rounded_rectangle(card_box, radius=40, outline=(245, 196, 92, 210), width=4)
 
-    draw.rounded_rectangle(card_box, radius=42, fill=(14, 10, 24, 178))
-    draw.rounded_rectangle(card_box, radius=42, outline=(245, 196, 92, 205), width=4)
+    inner_box = [CARD_LEFT + 14, CARD_TOP + 14, CARD_RIGHT - 14, CARD_BOTTOM - 14]
+    draw.rounded_rectangle(inner_box, radius=30, outline=(245, 196, 92, 75), width=2)
 
-    inner_box = [margin_x + 14, card_top + 14, width - margin_x - 14, card_bottom - 14]
-    draw.rounded_rectangle(inner_box, radius=32, outline=(245, 196, 92, 70), width=2)
-
-    # Subtle golden dividers between header, Hindi, Gujarati, and English sections
-    for div_y in (405, 815, 1225):
+    # Golden dividers separating Header | Quote | Spiritual Message | Footer
+    for div_y in (350, 745, 975):
         draw.line(
             [(width // 2 - 220, div_y), (width // 2 + 220, div_y)],
-            fill=(245, 196, 92, 130),
+            fill=(245, 196, 92, 145),
             width=2,
         )
 
@@ -50,16 +49,31 @@ def _create_card_overlay(width: int, height: int, out_path: Path) -> Path:
     return out_path
 
 
+def _fit_layer_to_box(png_path: Path, max_w: int, max_h: int) -> Path:
+    """Trim transparent margins and proportionally clamp PNG within (max_w, max_h)."""
+    with Image.open(png_path) as img:
+        rgba = img.convert("RGBA")
+        bbox = rgba.getbbox()
+        if bbox:
+            rgba = rgba.crop(bbox)
+        if rgba.width > max_w or rgba.height > max_h:
+            rgba.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
+        rgba.save(png_path, format="PNG")
+    return png_path
+
+
 def _render_pango_text(
     markup_text: str,
     out_path: Path,
     font_desc: str,
-    width_px: int,
+    wrap_width_px: int,
+    max_w: int,
+    max_h: int,
 ) -> Path:
-    """Render Pango markup text with proper Indic shaping (Devanagari & Gujarati) to transparent PNG."""
+    """Render Pango markup at 72 DPI (1pt=1px) and clamp strictly inside card bounds."""
     if not shutil.which("pango-view"):
         raise RuntimeError(
-            "pango-view is required for proper Hindi/Gujarati glyph shaping. "
+            "pango-view is required for proper Hindi glyph shaping. "
             "Install pango1.0-tools and fonts-noto-core/fonts-noto-extra."
         )
 
@@ -70,12 +84,12 @@ def _render_pango_text(
         "pango-view",
         "--no-display",
         "--background=transparent",
-        "--dpi=96",
+        "--dpi=72",
         "--markup",
         f"--font={font_desc}",
-        f"--width={width_px}",
+        f"--width={wrap_width_px}",
         "--align=center",
-        "--margin=10",
+        "--margin=8",
         "--output",
         str(out_path),
         str(markup_file),
@@ -83,54 +97,74 @@ def _render_pango_text(
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(f"pango-view failed: {result.stderr.strip()}")
-    return out_path
+
+    return _fit_layer_to_box(out_path, max_w, max_h)
 
 
 def _render_text_layers(content: ShortContent, work_dir: Path) -> dict[str, Path]:
-    """Render header, Hindi, Gujarati, English, and footer text layers to transparent PNGs."""
-    text_width = 860
+    """Render single-language (Hindi OR English) layers strictly within inner card margins."""
+    is_hindi = content.language == "hindi"
 
-    header_markup = (
-        '<span foreground="#FFD97D" weight="bold" size="26000">'
-        "श्री हित प्रेमानंद जी महाराज\n"
-        "</span>"
-        '<span foreground="#F5E6C8" size="18000">'
-        "શ્રી પ્રેમાનંદ જી મહારાજ  •  Vrindavan"
-        "</span>"
-    )
-    hindi_markup = (
-        f'<span foreground="#FFFFFF" weight="bold" line_height="1.24" size="36000">'
-        f"{html.escape(content.hindi_quote)}"
-        f"</span>"
-    )
-    gujarati_markup = (
-        f'<span foreground="#FFE7A8" weight="semibold" line_height="1.24" size="33000">'
-        f"{html.escape(content.gujarati_quote)}"
-        f"</span>"
-    )
-    english_markup = (
-        f'<span foreground="#E6ECF5" style="italic" line_height="1.24" size="26000">'
-        f"{html.escape(content.english_quote)}"
-        f"</span>"
-    )
-    footer_markup = (
-        '<span foreground="#FFD97D" weight="bold" size="21000">'
-        "॥ राधे राधे ॥  •  રાધે રાધે"
-        "</span>"
-    )
+    if is_hindi:
+        header_markup = (
+            '<span foreground="#FFD97D" weight="bold" size="38000">'
+            "॥ श्री हित प्रेमानंद जी महाराज ॥"
+            "</span>"
+        )
+        quote_markup = (
+            f'<span foreground="#FFFFFF" weight="bold" line_height="1.26" size="46000">'
+            f"{html.escape(content.quote_text)}"
+            f"</span>"
+        )
+        message_markup = (
+            f'<span foreground="#FFE7A8" weight="semibold" line_height="1.24" size="34000">'
+            f"{html.escape(content.message_text)}"
+            f"</span>"
+        )
+        footer_markup = (
+            '<span foreground="#FFD97D" weight="bold" size="30000">'
+            "॥ राधे राधे ॥  •  वृन्दावन"
+            "</span>"
+        )
+        quote_font = "Noto Sans Devanagari 44"
+        msg_font = "Noto Sans Devanagari 32"
+        hdr_font = "Noto Sans Devanagari 36"
+    else:
+        header_markup = (
+            '<span foreground="#FFD97D" weight="bold" size="36000">'
+            "Shri Hit Premanand Ji Maharaj"
+            "</span>"
+        )
+        quote_markup = (
+            f'<span foreground="#FFFFFF" weight="bold" line_height="1.26" size="44000">'
+            f"{html.escape(content.quote_text)}"
+            f"</span>"
+        )
+        message_markup = (
+            f'<span foreground="#FFE7A8" style="italic" line_height="1.24" size="32000">'
+            f"{html.escape(content.message_text)}"
+            f"</span>"
+        )
+        footer_markup = (
+            '<span foreground="#FFD97D" weight="bold" size="28000">'
+            "Radhe Radhe  •  Vrindavan"
+            "</span>"
+        )
+        quote_font = "Noto Sans 42"
+        msg_font = "Noto Sans 30"
+        hdr_font = "Noto Sans 34"
 
     specs = [
-        ("header", header_markup, "Noto Sans Devanagari, Noto Sans Gujarati, Noto Sans 24", 880),
-        ("hindi", hindi_markup, "Noto Sans Devanagari 28", text_width),
-        ("gujarati", gujarati_markup, "Noto Sans Gujarati 26", text_width),
-        ("english", english_markup, "Noto Sans 22", text_width),
-        ("footer", footer_markup, "Noto Sans Devanagari, Noto Sans Gujarati 20", 860),
+        ("header", header_markup, hdr_font, MAX_TEXT_WIDTH, MAX_TEXT_WIDTH, 110),
+        ("quote", quote_markup, quote_font, MAX_TEXT_WIDTH - 20, MAX_TEXT_WIDTH - 20, 340),
+        ("message", message_markup, msg_font, MAX_TEXT_WIDTH - 20, MAX_TEXT_WIDTH - 20, 185),
+        ("footer", footer_markup, hdr_font, MAX_TEXT_WIDTH, MAX_TEXT_WIDTH, 75),
     ]
 
     paths: dict[str, Path] = {}
-    for name, markup, font_desc, width_px in specs:
+    for name, markup, font_desc, wrap_w, max_w, max_h in specs:
         out_png = work_dir / f"layer_{name}.png"
-        paths[name] = _render_pango_text(markup, out_png, font_desc, width_px)
+        paths[name] = _render_pango_text(markup, out_png, font_desc, wrap_w, max_w, max_h)
     return paths
 
 
@@ -142,7 +176,7 @@ def render_short_video(
     work_dir: Path,
     output_video: Path,
 ) -> Path:
-    """Compose the animated 1080x1920 18-second Short using FFmpeg."""
+    """Compose the animated 1080x1920 Short with centered margin-safe text and Krishna art."""
     card_path = _create_card_overlay(
         settings.video_width,
         settings.video_height,
@@ -154,23 +188,25 @@ def render_short_video(
     fps = settings.video_fps
     total_frames = dur * fps
 
-    # Center text blocks inside their dedicated sections on the 1080x1920 card
+    # Card slots:
+    # Header:  y = 215..335 (height 120)
+    # Quote:   y = 375..730 (height 355)
+    # Message: y = 765..960 (height 195)
+    # Footer:  y = 995..1075 (height 80)
     filter_complex = (
         f"[0:v]scale=2160:3840,"
-        f"zoompan=z='min(zoom+0.00045,1.08)':"
+        f"zoompan=z='min(zoom+0.0004,1.07)':"
         f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
         f"d={total_frames}:s={settings.video_width}x{settings.video_height}:fps={fps}[bg];"
         "[bg][1:v]overlay=0:0:shortest=1[with_card];"
         "[2:v]format=rgba,fade=t=in:st=0.2:d=0.6:alpha=1[hdr];"
-        "[3:v]format=rgba,fade=t=in:st=0.6:d=0.8:alpha=1[hin];"
-        "[4:v]format=rgba,fade=t=in:st=4.0:d=0.8:alpha=1[guj];"
-        "[5:v]format=rgba,fade=t=in:st=7.5:d=0.8:alpha=1[eng];"
-        "[6:v]format=rgba,fade=t=in:st=0.4:d=0.6:alpha=1[ftr];"
-        "[with_card][hdr]overlay=(W-w)/2:270:shortest=1[v1];"
-        "[v1][hin]overlay=(W-w)/2:445+(350-h)/2:shortest=1[v2];"
-        "[v2][guj]overlay=(W-w)/2:850+(350-h)/2:shortest=1[v3];"
-        "[v3][eng]overlay=(W-w)/2:1255+(290-h)/2:shortest=1[v4];"
-        "[v4][ftr]overlay=(W-w)/2:1575:shortest=1[vout]"
+        "[3:v]format=rgba,fade=t=in:st=0.6:d=0.8:alpha=1[quo];"
+        "[4:v]format=rgba,fade=t=in:st=3.2:d=0.8:alpha=1[msg];"
+        "[5:v]format=rgba,fade=t=in:st=0.4:d=0.6:alpha=1[ftr];"
+        "[with_card][hdr]overlay=(W-w)/2:215+(120-h)/2:shortest=1[v1];"
+        "[v1][quo]overlay=(W-w)/2:375+(355-h)/2:shortest=1[v2];"
+        "[v2][msg]overlay=(W-w)/2:765+(195-h)/2:shortest=1[v3];"
+        "[v3][ftr]overlay=(W-w)/2:995+(80-h)/2:shortest=1[vout]"
     )
 
     cmd = [
@@ -198,19 +234,13 @@ def render_short_video(
         "-t",
         str(dur),
         "-i",
-        str(layers["hindi"]),
+        str(layers["quote"]),
         "-loop",
         "1",
         "-t",
         str(dur),
         "-i",
-        str(layers["gujarati"]),
-        "-loop",
-        "1",
-        "-t",
-        str(dur),
-        "-i",
-        str(layers["english"]),
+        str(layers["message"]),
         "-loop",
         "1",
         "-t",
@@ -224,7 +254,7 @@ def render_short_video(
         "-map",
         "[vout]",
         "-map",
-        "7:a",
+        "6:a",
         "-t",
         str(dur),
         "-c:v",

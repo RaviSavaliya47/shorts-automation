@@ -1,4 +1,4 @@
-"""Copyright-safe royalty-free audio preparation using local tracks or ambient synthesis."""
+"""Copyright-safe royalty-free audio preparation using local Bansuri flute tracks."""
 
 from __future__ import annotations
 
@@ -39,26 +39,27 @@ def _get_audio_duration(path: Path) -> float:
 
 
 def prepare_background_audio(duration: int, work_dir: Path) -> Path:
-    """Prepare a copyright-free devotional audio clip trimmed and faded to duration."""
+    """Prepare a copyright-free Bansuri flute audio clip trimmed and faded to duration."""
     out_audio = work_dir / "bg_audio.m4a"
     fade_out_start = max(1.0, duration - 2.0)
 
-    local_tracks = [
+    local_tracks = sorted(
         p for p in MUSIC_DIR.iterdir()
         if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS
-    ]
+    )
 
     if local_tracks:
         track = random.choice(local_tracks)
-        print(f"[audio] Using royalty-free local track: {track.name}")
+        print(f"[audio] Using copyright-free Krishna Bansuri track: {track.name}")
         track_dur = _get_audio_duration(track)
         start_sec = 0.0
         if track_dur > duration + 5:
             start_sec = round(random.uniform(0.0, track_dur - duration - 2.0), 2)
 
         filter_chain = (
-            f"volume=0.45,"
-            f"afade=t=in:st=0:d=1.5,"
+            "loudnorm=I=-18:TP=-2:LRA=11,"
+            "volume=0.80,"
+            "afade=t=in:st=0:d=1.5,"
             f"afade=t=out:st={fade_out_start:.2f}:d=2.0"
         )
         _run_ffmpeg(
@@ -80,8 +81,7 @@ def prepare_background_audio(duration: int, work_dir: Path) -> Path:
         )
         return out_audio
 
-    # Zero-copyright synthesized meditative Sa-Pa-Sa tanpura-style ambient drone fallback
-    print("[audio] No files in assets/music/; generating peaceful copyright-free ambient drone.")
+    print("[audio] No files in assets/music/; generating copyright-free ambient drone.")
     filter_complex = (
         f"sine=frequency=130.81:duration={duration}[s1];"
         f"sine=frequency=196.00:duration={duration}[s2];"

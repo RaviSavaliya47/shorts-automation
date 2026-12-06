@@ -11,7 +11,7 @@ from pathlib import Path
 from src.audio import prepare_background_audio
 from src.config import OUTPUT_DIR, load_settings
 from src.content_gen import generate_short_content
-from src.history import load_history, record_run
+from src.history import load_history, pick_next_language, record_run
 from src.media import acquire_background_image
 from src.research import research_trending_topic
 from src.video_gen import render_short_video
@@ -19,27 +19,40 @@ from src.youtube_upload import upload_short
 
 
 def run_pipeline() -> int:
-    """Execute research -> quote generation -> media/audio -> video -> upload."""
+    """Execute research -> single-language quote -> media/audio -> video -> upload."""
     settings = load_settings()
     history = load_history()
+
+    language = pick_next_language(settings.video_language, history.get("last_language"))
+    print(f"[pipeline] Selected on-screen language: {language}")
 
     print("[pipeline] Step 1/5: Researching trending devotional topics...")
     research = research_trending_topic(history["used_topics"])
     print(f"[pipeline] Chosen topic: {research.topic}")
 
-    print("[pipeline] Step 2/5: Generating Hindi, Gujarati & English content...")
-    content = generate_short_content(settings, research, history["used_quote_hashes"])
+    print(f"[pipeline] Step 2/5: Generating {language} quote & spiritual message...")
+    content = generate_short_content(
+        settings,
+        research,
+        language,
+        history["used_quote_hashes"],
+    )
     print(f"[pipeline] Title: {content.title}")
 
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    output_video = OUTPUT_DIR / f"short_{timestamp}.mp4"
-    metadata_file = OUTPUT_DIR / f"short_{timestamp}.json"
+    output_video = OUTPUT_DIR / f"short_{language}_{timestamp}.mp4"
+    metadata_file = OUTPUT_DIR / f"short_{language}_{timestamp}.json"
 
     with tempfile.TemporaryDirectory(prefix="short_work_") as tmp:
         work_dir = Path(tmp)
 
-        print("[pipeline] Step 3/5: Acquiring devotional background & copyright-free audio...")
-        bg_path = acquire_background_image(settings, content.image_query, work_dir)
+        print("[pipeline] Step 3/5: Acquiring Krishna/Vrindavan background & Bansuri audio...")
+        bg_path, bg_name = acquire_background_image(
+            settings,
+            content.image_query,
+            work_dir,
+            last_background=history.get("last_background"),
+        )
         audio_path = prepare_background_audio(settings.video_duration, work_dir)
 
         print("[pipeline] Step 4/5: Rendering 1080x1920 YouTube Short...")
@@ -48,13 +61,14 @@ def run_pipeline() -> int:
     metadata_file.write_text(
         json.dumps(
             {
+                "language": content.language,
                 "topic": content.topic,
                 "title": content.title,
-                "hindi_quote": content.hindi_quote,
-                "gujarati_quote": content.gujarati_quote,
-                "english_quote": content.english_quote,
+                "quote_text": content.quote_text,
+                "message_text": content.message_text,
                 "description": content.description,
                 "hashtags": content.hashtags,
+                "background": bg_name,
                 "video_file": str(output_video),
             },
             ensure_ascii=False,
@@ -73,8 +87,10 @@ def run_pipeline() -> int:
 
     record_run(
         topic=content.topic,
-        hindi_quote=content.hindi_quote,
+        language=content.language,
+        quote_text=content.quote_text,
         title=content.title,
+        background_name=bg_name,
         video_id=video_id,
     )
     print("[pipeline] Done.")

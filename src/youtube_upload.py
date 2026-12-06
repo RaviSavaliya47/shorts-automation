@@ -49,7 +49,7 @@ def upload_short(settings: Settings, video_path: Path, content: ShortContent) ->
             "description": content.description[:5000],
             "tags": tags[:15],
             "categoryId": settings.youtube_category_id,
-            "defaultLanguage": "hi",
+            "defaultLanguage": "hi" if content.language == "hindi" else "en",
         },
         "status": {
             "privacyStatus": privacy,
